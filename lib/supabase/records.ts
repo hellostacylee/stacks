@@ -1,0 +1,21 @@
+'use client';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { createBrowserSupabase } from './browser';
+type Stored={id:string};
+type Row={client_key:string;payload:Stored;revision:number;lifecycle?:'inbox'|'library'};
+export type RecordEntry<T extends Stored>={kind:'inbox'|'library'|'task';value:T};
+
+/** Persists only changed rows, with a revision check so another tab cannot be silently overwritten. */
+export function useOwnedRecords<T extends Stored>(userId:string,table:'stacks_items'|'stacks_tasks'){
+ const [records,setRecords]=useState<RecordEntry<T>[]>([]);const [ready,setReady]=useState(false);const [error,setError]=useState('');const [saving,setSaving]=useState(false);
+ const versions=useRef(new Map<string,number>());const baseline=useRef(new Map<string,string>());const chain=useRef<Promise<void>>(Promise.resolve());const blocked=useRef(false);const pending=useRef(0);
+ useEffect(()=>{let active=true;const client=createBrowserSupabase();(async()=>{const {data,error:err}=await client.from(table).select('client_key,payload,revision'+(table==='stacks_items'?',lifecycle':''));if(!active)return;if(err){setError('Could not load your saved data. No changes will be written.');blocked.current=true;return}const rows=(data||[]) as unknown as Row[];const next=rows.filter(r=>r.client_key&&r.payload).map(r=>({kind:table==='stacks_tasks'?'task':r.lifecycle||'library',value:r.payload}) as RecordEntry<T>);versions.current=new Map(rows.map(r=>[r.client_key,r.revision]));baseline.current=new Map(next.map(r=>[r.value.id,JSON.stringify(r)]));setRecords(next);setReady(true)})();return()=>{active=false}},[userId,table]);
+ useEffect(()=>{if(!ready||blocked.current)return;const next=new Map(records.map(r=>[r.value.id,JSON.stringify(r)]));const old=baseline.current;const writes=records.filter(r=>old.get(r.value.id)!==next.get(r.value.id));const deletes=[...old.keys()].filter(id=>!next.has(id));if(!writes.length&&!deletes.length)return;baseline.current=next;pending.current++;setSaving(true);
+  chain.current=chain.current.then(async()=>{if(blocked.current)return;const db=createBrowserSupabase();for(const entry of writes){const key=entry.value.id;const revision=versions.current.get(key);const row:Record<string,unknown>={payload:entry.value};const value=entry.value as unknown as Record<string,unknown>;if(table==='stacks_items'){row.lifecycle=entry.kind;row.title=String(value.title||'');row.url=value.url||null;row.category_path=String(value.category||'uncategorized');row.personal_note=String(value.notes||value.note||'');row.processing_status=value.status==='extracting'||value.status==='processing'?'processing':value.status==='ready'?'ready':value.status==='failed'||value.status==='needs attention'?'failed':'saved';row.archived_at=value.archived?new Date().toISOString():null}
+   if(revision===undefined){const {data,error:err}=await db.from(table).insert({...row,user_id:userId,client_key:key}).select('revision').single();if(err||!data)throw new Error('insert');versions.current.set(key,Number(data.revision))}else{const {data,error:err}=await db.from(table).update(row).eq('client_key',key).eq('revision',revision).select('revision');if(err||!data||data.length!==1)throw new Error('conflict');versions.current.set(key,Number(data[0].revision))}}
+   for(const key of deletes){const revision=versions.current.get(key);if(revision===undefined)continue;const {data,error:err}=await db.from(table).delete().eq('client_key',key).eq('revision',revision).select('client_key');if(err||!data||data.length!==1)throw new Error('conflict');versions.current.delete(key)}
+  }).catch(()=>{blocked.current=true;setError('Could not save, or this item changed in another session. Export a backup and reload before making more changes.')}).finally(()=>{pending.current--;if(pending.current===0)setSaving(false)});
+ },[records,ready,table,userId]);
+ const current=new Map(records.map(r=>[r.value.id,JSON.stringify(r)]));const dirty=ready&&(current.size!==baseline.current.size||[...current].some(([id,value])=>baseline.current.get(id)!==value));
+ return {records,setRecords:setRecords as Dispatch<SetStateAction<RecordEntry<T>[]>>,ready,error,saving,dirty};
+}

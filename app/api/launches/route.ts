@@ -21,14 +21,16 @@ async function readSource(source: typeof sources[number]): Promise<Launch[]> {
   if (text.length > 3000000) throw new Error('Source too large');
   if (source.format === 'html') {
     const $ = load(text); const items: Launch[] = [];
-    $('article').each((_, article) => {
+    $('article, li[data-listing-row]').each((_, article) => {
       const node = $(article); const link = node.find('a').filter((_, a) => $(a).find('h2,h3,h4').length > 0).first();
       const title = clean(link.find('h2,h3,h4').first().text()); const url = validUrl(link.attr('href') || '', source.url);
       const date = dateValue(node.find('time').first().attr('datetime') || node.find('time').first().text());
-      const description = clean(link.find('p').first().text()).slice(0, 280);
+      const description = clean(link.find('p').first().text() || node.find('p').last().text()).slice(0, 280);
       if (title && url && date) items.push({ title, url, date, description, company: source.name });
     });
-    if (!items.length) throw new Error('No readable announcements'); return items.slice(0, 30);
+    if (!items.length) throw new Error('No readable announcements');
+    const unique = new Set<string>();
+    return items.sort((a, b) => b.date.localeCompare(a.date)).filter(item => { if (unique.has(item.url)) return false; unique.add(item.url); return true; }).slice(0, 30);
   }
   const $ = load(text, { xmlMode: true }); const items: Launch[] = [];
   $('item, entry').each((_, item) => {
